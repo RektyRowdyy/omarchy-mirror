@@ -30,6 +30,24 @@ notify() {
 
 log() { printf '%s\n' "$*" >&2; }
 
+have_cmd() { command -v "$1" >/dev/null 2>&1; }
+
+# Exits with a clear message (and a desktop notification) if any of the
+# given commands aren't on PATH, instead of letting the first missing
+# binary crash whatever pipeline happens to touch it first with a raw
+# "command not found".
+require_cmd() {
+  local missing=() cmd
+  for cmd in "$@"; do
+    have_cmd "$cmd" || missing+=("$cmd")
+  done
+  if ((${#missing[@]} > 0)); then
+    log "Missing required command(s): ${missing[*]}. Install them and try again."
+    notify -u critical "Omarchy Mirror" "Missing required command(s): ${missing[*]}"
+    exit 127
+  fi
+}
+
 # --- config ----------------------------------------------------------------
 #
 # The bar panel cannot write shell.json (the Quickshell plugin API exposes no
@@ -51,17 +69,36 @@ config_value() {
 }
 
 config_write() {
-  local key="$1" value_json="$2" tmp
+  local key="$1" value_json="$2"
   mkdir -p "$CONFIG_DIR"
-  tmp="$(mktemp "$CONFIG_DIR/.config.XXXXXX")"
-  config_json | jq --arg k "$key" --argjson v "$value_json" '.[$k] = $v' >"$tmp"
-  # Atomic replace so a concurrent reader never sees a truncated file.
-  mv -f "$tmp" "$CONFIG_FILE"
+  # A subshell scopes both the write lock and the temp-file cleanup trap to
+  # just this call. flock serializes concurrent writers — e.g. a slider drag
+  # and a toggle click landing close together — since read-transform-replace
+  # has no atomicity of its own without it: a later writer's mv can silently
+  # clobber a key an interleaved writer just set, based on a now-stale read.
+  # The EXIT trap sweeps the temp file if jq fails before the mv lands
+  # (a malformed existing config.json, disk full, …), which previously left
+  # it orphaned in $CONFIG_DIR forever.
+  (
+    flock -x 200
+    local tmp
+    tmp="$(mktemp "$CONFIG_DIR/.config.XXXXXX")"
+    trap 'rm -f -- "$tmp"' EXIT
+    config_json | jq --arg k "$key" --argjson v "$value_json" '.[$k] = $v' >"$tmp"
+    # Atomic replace (same-filesystem rename) so a concurrent reader never
+    # sees a truncated file.
+    mv -f "$tmp" "$CONFIG_FILE"
+  ) 200>"$CONFIG_DIR/.config.lock"
 }
 
 fill_percent() {
   local value="${ANDROID_MIRROR_FILL_PERCENT:-}"
   [[ -z "$value" ]] && value="$(config_value screenFillPercent "$DEFAULT_FILL_PERCENT")"
+  # Never hand back anything but a plain integer — an invalid env override,
+  # or a hand-edited config.json, would otherwise reach `jq --argjson` in
+  # cmd_config's `get` and crash the whole command instead of just this
+  # one malformed value falling back to the default.
+  [[ "$value" =~ ^[0-9]+$ ]] || value="$DEFAULT_FILL_PERCENT"
   printf '%s' "$value"
 }
 
@@ -71,7 +108,12 @@ turn_screen_off() {
     1 | true) printf 'true'; return ;;
     0 | false) printf 'false'; return ;;
   esac
-  config_value turnScreenOff "$DEFAULT_TURN_SCREEN_OFF"
+  value="$(config_value turnScreenOff "$DEFAULT_TURN_SCREEN_OFF")"
+  # Same reasoning as fill_percent: only ever hand back a bare JSON boolean.
+  case "$value" in
+    true) printf 'true' ;;
+    *) printf 'false' ;;
+  esac
 }
 
 # Runs `adb connect`, bounded to a few seconds — adb has no connect-timeout
@@ -80,10 +122,15 @@ turn_screen_off() {
 # looking hung. adb also exits 0 on failure ("failed to connect to ...:
 # Connection timed out"), so success is judged from the message text, not
 # the exit code.
+#
+# Substring match, not a prefix: on adb's first invocation after boot it
+# prints a cold-start banner ("* daemon not running; starting now at
+# tcp:5037" / "* daemon started successfully") ahead of the connect result,
+# which a prefix match on "connected to" would misreport as a failure.
 adb_connect() {
   local target="$1" out
   out="$(timeout 5s adb connect "$target" 2>&1)" || return 1
-  [[ "$out" == connected\ to* || "$out" == already\ connected\ to* ]]
+  [[ "$out" == *"connected to "* ]]
 }
 
 # --- discovery -------------------------------------------------------------
@@ -101,8 +148,13 @@ usb_device_connected() {
     | awk '$2 == "device" && $1 !~ /:/ { print $1; exit }'
 }
 
-# Prints "ip:port" discovered via mDNS, or nothing.
+# Prints "ip:port" discovered via mDNS, or nothing. Soft dependency: without
+# avahi-browse this just degrades to no wireless discovery (cached address
+# and USB bootstrap still work), so it warns rather than aborting via
+# require_cmd — but it warns explicitly instead of the previous silent
+# "no devices found", which was indistinguishable from an empty LAN.
 discover_mdns() {
+  have_cmd avahi-browse || { log "avahi-browse not found — wireless discovery disabled (install the 'avahi' package)."; return 0; }
   avahi-browse -ptr "$MDNS_SERVICE" 2>/dev/null \
     | awk -F';' '$1 == "=" && $3 == "IPv4" { print $8":"$9; exit }'
 }
@@ -113,6 +165,7 @@ discover_mdns() {
 # The service instance name (field 4) has the form "adb-<serial>-<suffix>";
 # the model comes from the "name=" TXT record in the trailing fields.
 discover_mdns_all() {
+  have_cmd avahi-browse || { log "avahi-browse not found — wireless discovery disabled (install the 'avahi' package)."; return 0; }
   avahi-browse -ptr "$MDNS_SERVICE" 2>/dev/null | awk -F';' '
     $1 == "=" && $3 == "IPv4" {
       serial = $4
@@ -164,7 +217,19 @@ mirroring_targets() {
 
 cache_address() {
   mkdir -p "$STATE_DIR"
-  printf '%s\n' "$1" >"$ADDR_FILE"
+  # Temp+rename, matching config_write: a bare truncating write here could
+  # let a concurrent cached_address() read (from another invocation racing
+  # this one) see a half-written or empty file mid-write. Scoped to a
+  # subshell so the cleanup trap only ever applies to this one write, not
+  # (as a plain `trap ... RETURN` would) to every function return for the
+  # rest of the script.
+  (
+    local tmp
+    tmp="$(mktemp "$STATE_DIR/.last-address.XXXXXX")"
+    trap 'rm -f -- "$tmp"' EXIT
+    printf '%s\n' "$1" >"$tmp"
+    mv -f "$tmp" "$ADDR_FILE"
+  )
 }
 
 cached_address() {
@@ -267,6 +332,7 @@ compute_max_size() {
 # --- subcommands -------------------------------------------------------------
 
 cmd_status() {
+  require_cmd jq adb
   local addr state
   addr="$(wireless_device_connected)"
   if [[ -n "$addr" ]]; then
@@ -281,6 +347,7 @@ cmd_status() {
 }
 
 cmd_devices() {
+  require_cmd jq adb
   local mdns adb mirroring
   mdns="$(discover_mdns_all || true)"
   adb="$(adb_devices_all || true)"
@@ -299,22 +366,29 @@ cmd_devices() {
         name: (if (.[4] // "") == "" then .[3] else .[4] end),
         host: .[3],
         address: .[0],
-        port: (.[1] | tonumber),
+        port: (.[1] | (tonumber? // 0)),
         serial: .[2],
         transport: "wireless"
       })) as $discovered
     | ($discovered | map(.id)) as $discoveredIds
     # adb may hold a connection to an address the phone has stopped
-    # advertising (e.g. mDNS dropped but the socket is still up).
-    | ($adbnet | map(select(.[0] as $id | ($discoveredIds | index($id)) == null)) | map({
-        id: .[0],
-        name: (if (.[1] // "") == "" then .[0] else .[1] end),
-        host: null,
-        address: (.[0] | split(":")[0]),
-        port: (.[0] | split(":")[1] | tonumber),
-        serial: null,
-        transport: "wireless"
-      })) as $unadvertised
+    # advertising (e.g. mDNS dropped but the socket is still up). Split on
+    # the *last* colon (not the first) so an IPv6 id like "[fe80::1]:5555"
+    # parses correctly instead of tonumber-ing an empty string and crashing
+    # the whole device list.
+    | ($adbnet | map(select(.[0] as $id | ($discoveredIds | index($id)) == null)) | map(
+        . as $row
+        | ($row[0] | capture("^(?<addr>.+):(?<port>[0-9]+)$")?) as $parts
+        | {
+            id: $row[0],
+            name: (if ($row[1] // "") == "" then $row[0] else $row[1] end),
+            host: null,
+            address: ($parts.addr // $row[0]),
+            port: ($parts.port | (tonumber? // 0)),
+            serial: null,
+            transport: "wireless"
+          }
+      )) as $unadvertised
     | ($adbusb | map({
         id: .[0],
         name: (if (.[1] // "") == "" then .[0] else .[1] end),
@@ -338,6 +412,7 @@ cmd_devices() {
 }
 
 cmd_config() {
+  require_cmd jq
   local action="${1:-get}"
   case "$action" in
     get)
@@ -356,7 +431,11 @@ cmd_config() {
       local key="${2:-}" value="${3:-}"
       case "$key" in
         screenFillPercent)
-          if [[ ! "$value" =~ ^[0-9]+$ ]] || ((value < 40 || value > 100)); then
+          # 10#$value forces base-10 arithmetic — plain ((value < 40)) would
+          # otherwise parse a leading-zero value like "0092" as octal (an
+          # invalid octal digit there aborts with a stray stderr error, and
+          # bypasses this check).
+          if [[ ! "$value" =~ ^[0-9]+$ ]] || ((10#$value < 40 || 10#$value > 100)); then
             log "screenFillPercent must be an integer between 40 and 100."
             return 64
           fi
@@ -383,6 +462,7 @@ cmd_config() {
 }
 
 cmd_connect() {
+  require_cmd jq adb
   local addr
   if ! addr="$(discover_and_connect "${1:-}")"; then
     log "No Android device found (mDNS, cache, or USB)."
@@ -393,6 +473,7 @@ cmd_connect() {
 }
 
 cmd_launch() {
+  require_cmd jq adb scrcpy
   local addr
   if ! addr="$(discover_and_connect "${1:-}")"; then
     log "No Android device found (mDNS, cache, or USB)."
@@ -412,6 +493,7 @@ cmd_launch() {
 }
 
 cmd_disconnect() {
+  require_cmd adb
   local addr="${1:-}"
   if [[ -z "$addr" ]]; then
     addr="$(wireless_device_connected)"
@@ -421,8 +503,16 @@ cmd_disconnect() {
     log "No wireless address to disconnect."
     return 0
   fi
-  adb disconnect "$addr" >/dev/null 2>&1 || true
-  log "Disconnected: $addr"
+  if adb disconnect "$addr" >/dev/null 2>&1; then
+    # Drop the cached address so a stale one isn't handed back to the next
+    # launch/connect — discover_and_connect() falls back to it whenever mDNS
+    # and the current adb session both come up empty.
+    rm -f -- "$ADDR_FILE"
+    log "Disconnected: $addr"
+  else
+    log "Failed to disconnect: $addr"
+    return 1
+  fi
 }
 
 main() {
