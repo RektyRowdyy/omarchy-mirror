@@ -386,7 +386,7 @@ cmd_connect() {
   local addr
   if ! addr="$(discover_and_connect "${1:-}")"; then
     log "No Android device found (mDNS, cache, or USB)."
-    notify -u normal "Android Mirror" "No device found. Enable Wireless debugging on your phone, or plug in USB."
+    notify -u normal "Omarchy Mirror" "No device found. Enable Wireless debugging on your phone, or plug in USB."
     return 1
   fi
   log "Connected: $addr"
@@ -396,7 +396,7 @@ cmd_launch() {
   local addr
   if ! addr="$(discover_and_connect "${1:-}")"; then
     log "No Android device found (mDNS, cache, or USB)."
-    notify -u normal "Android Mirror" "No device found. Enable Wireless debugging on your phone, or plug in USB."
+    notify -u normal "Omarchy Mirror" "No device found. Enable Wireless debugging on your phone, or plug in USB."
     return 1
   fi
 
@@ -408,7 +408,7 @@ cmd_launch() {
     extra_args+=(--turn-screen-off)
   fi
 
-  exec scrcpy -s "$addr" -m "$max_size" --window-title "Android Mirror" --stay-awake "${extra_args[@]}"
+  exec scrcpy -s "$addr" -m "$max_size" --window-title "Omarchy Mirror" --stay-awake "${extra_args[@]}"
 }
 
 cmd_disconnect() {

@@ -1,4 +1,4 @@
-# Android Mirror
+# Omarchy Mirror
 
 Omarchy bar widget + CLI for mirroring an Android device wirelessly with
 [scrcpy](https://github.com/Genymobile/scrcpy) — no cable, no fixed IP, no
@@ -89,7 +89,7 @@ o.window("^(scrcpy)$", {
 **`~/.config/hypr/bindings.lua`** (optional, for a keyboard shortcut):
 
 ```lua
-o.bind("SUPER + SHIFT + R", "Android mirror", "android-mirror launch")
+o.bind("SUPER + SHIFT + R", "Omarchy mirror", "android-mirror launch")
 ```
 
 The `android-mirror` CLI (`bin/android-mirror`) also works standalone from a

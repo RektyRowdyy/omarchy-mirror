@@ -98,8 +98,8 @@ BarWidget {
     foreground: root.iconColor
     useActiveColor: false
     slotSize: Style.bar.iconSlot
-    opticalSize: Style.bar.iconCanvas + 2
-    fontSize: Style.bar.iconFont + 1
+    opticalSize: Style.bar.iconCanvas + 6
+    fontSize: Style.bar.iconFont + 4
     tooltipText: Model.tooltipFor(root.status)
 
     iconComponent: Component {

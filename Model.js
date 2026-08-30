@@ -1,4 +1,4 @@
-// Pure helpers for the Android Mirror bar widget. Kept out of QML so the
+// Pure helpers for the Omarchy Mirror bar widget. Kept out of QML so the
 // parsing logic can be reasoned about (and unit-tested) without a running
 // Quickshell process.
 
@@ -42,13 +42,13 @@ function statusBadgeGlyph(state, mirroring) {
 function tooltipFor(status) {
   switch (status.state) {
     case "wireless":
-      return "Android Mirror\nConnected wirelessly\nClick for devices • Right-click to mirror now"
+      return "Omarchy Mirror\nConnected wirelessly\nClick for devices • Right-click to mirror now"
     case "usb":
-      return "Android Mirror\nUSB only\nClick for devices • Right-click to bootstrap wireless"
+      return "Omarchy Mirror\nUSB only\nClick for devices • Right-click to bootstrap wireless"
     case "offline":
-      return "Android Mirror\nNo device found\nClick to search and connect"
+      return "Omarchy Mirror\nNo device found\nClick to search and connect"
     default:
-      return "Android Mirror\nChecking…"
+      return "Omarchy Mirror\nChecking…"
   }
 }
 

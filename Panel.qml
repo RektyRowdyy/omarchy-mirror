@@ -254,7 +254,7 @@ Panel {
 
             Text {
               width: parent.width
-              text: "Android Mirror"
+              text: "Omarchy Mirror"
               color: root.foreground
               font.family: root.fontFamily
               font.pixelSize: Style.font.title

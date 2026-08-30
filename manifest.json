@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "io.github.rektyrowdyy.android-mirror",
-  "name": "Android Mirror",
+  "name": "Omarchy Mirror",
   "version": "1.1.0",
   "author": "RektyRowdyy",
   "license": "MIT",
@@ -13,7 +13,7 @@
     "barWidget": "BarWidget.qml"
   },
   "barWidget": {
-    "displayName": "Android Mirror",
+    "displayName": "Omarchy Mirror",
     "description": "Bar icon + popup listing discovered devices. Click to open, pick a device to mirror over Wi-Fi with scrcpy.",
     "category": "Network",
     "allowMultiple": false,
