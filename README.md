@@ -4,6 +4,8 @@ Omarchy bar widget + CLI for mirroring an Android device wirelessly with
 [scrcpy](https://github.com/Genymobile/scrcpy) — no cable, no fixed IP, no
 manually hunting for the wireless-debugging port.
 
+![popup](preview.png)
+
 ## Why this exists
 
 Android 11+ Wireless debugging advertises a **random port** every time it's
@@ -29,30 +31,42 @@ omarchy pkg add scrcpy android-tools
   This only needs to happen once per phone/network — after that, discovery is
   automatic every time Wireless debugging is on.
 
-## What the bar icon shows
+## Using it
 
-| Color | Meaning |
+Clicking the bar icon opens a popup listing every device the plugin can see —
+wireless (via mDNS) and USB. Each row shows the model name, transport, and
+connection state, with a mirror/disconnect button on the right.
+
+| Bar icon click | Action |
 |---|---|
-| Bright (bar foreground) | Connected wirelessly |
-| Urgent/accent | USB-only — click to bootstrap wireless |
-| Dim | No device found |
+| Left click | Open the device popup |
+| Right click | Skip the popup — discover, connect, and launch scrcpy immediately |
+| Middle click | Force an immediate status refresh |
 
-- **Left click** — discover, connect, and launch scrcpy.
-- **Right click** — disconnect.
-- **Middle click** — force an immediate status refresh.
+Inside the popup, click a device row to mirror it, or its trailing button to
+disconnect. The eye icon in the header toggles whether the IP address, port,
+and device serial are shown in the clear or masked as `••••` — masked is the
+default, since these are visible on a screen share. Model name is never
+masked.
 
-Hover for a tooltip with the live address.
+The **OPTIONS** section lets you change the mirror window's size (as a
+percentage of your screen) and whether to turn the phone's screen off while
+mirroring, without leaving the popup.
 
 ## Settings
 
-Configurable from the widget's settings panel (or directly in
-`shell.json`'s bar-layout entry for this plugin):
+The bar-icon refresh interval is configurable from the widget's settings
+panel (or directly in `shell.json`'s bar-layout entry for this plugin):
 
 | Setting | Default | Purpose |
 |---|---|---|
 | Refresh interval | 15s | How often the bar polls connection state |
-| Window height (% of screen) | 92% | Passed to `scrcpy -m` — larger dimension, aspect-ratio preserved |
-| Turn phone screen off while mirroring | off | Passes `--turn-screen-off` to scrcpy |
+
+Window height and turn-screen-off live in the popup's OPTIONS section
+instead, since the shell has no way for a plugin to write back to
+`shell.json` — they're persisted to
+`~/.config/android-mirror/config.json` and apply to every launch path
+(popup, right-click, `SUPER+SHIFT+R`, and the bare CLI) equally.
 
 ## Required local setup (not shipped in the plugin)
 
@@ -79,8 +93,18 @@ o.bind("SUPER + SHIFT + R", "Android mirror", "android-mirror launch")
 ```
 
 The `android-mirror` CLI (`bin/android-mirror`) also works standalone from a
-terminal — `android-mirror status|connect|launch|disconnect` — independent of
-the bar widget or the keybinding.
+terminal:
+
+```bash
+android-mirror status                # JSON connection state
+android-mirror devices               # JSON list of every discovered device
+android-mirror connect|launch|disconnect [ip:port|serial]
+android-mirror config get|set <key> <value>
+```
+
+`connect`/`launch`/`disconnect` run the full discovery ladder when no target
+is given, or act on one specific device (an `ip:port` for wireless, a bare
+serial for USB) otherwise — the same distinction the popup's rows use.
 
 ## Development
 

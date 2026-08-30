@@ -5,14 +5,21 @@
 #
 # Subcommands:
 #   status       Print JSON describing the current connection state.
+#   devices      Print JSON describing every discovered device.
 #   connect      Discover and adb-connect only (no scrcpy).
 #   launch       connect, then open scrcpy. Default if no subcommand given.
 #   disconnect   adb disconnect from the cached/active wireless address.
+#   config       Read/write persistent preferences.
 set -euo pipefail
 
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/android-mirror"
 ADDR_FILE="$STATE_DIR/last-address"
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/android-mirror"
+CONFIG_FILE="$CONFIG_DIR/config.json"
 MDNS_SERVICE="_adb-tls-connect._tcp"
+
+DEFAULT_FILL_PERCENT=92
+DEFAULT_TURN_SCREEN_OFF=false
 
 notify() {
   # omarchy-notification-send is best-effort — never let a notification
@@ -22,6 +29,62 @@ notify() {
 }
 
 log() { printf '%s\n' "$*" >&2; }
+
+# --- config ----------------------------------------------------------------
+#
+# The bar panel cannot write shell.json (the Quickshell plugin API exposes no
+# settings-write call), so preferences that the panel mutates live here
+# instead. Precedence everywhere: environment variable > this file > default.
+
+config_json() {
+  if [[ -f "$CONFIG_FILE" ]] && jq -e . "$CONFIG_FILE" >/dev/null 2>&1; then
+    cat "$CONFIG_FILE"
+  else
+    printf '{}'
+  fi
+}
+
+config_value() {
+  local key="$1" fallback="$2"
+  config_json | jq -r --arg k "$key" --arg d "$fallback" \
+    'if has($k) and .[$k] != null then .[$k] | tostring else $d end'
+}
+
+config_write() {
+  local key="$1" value_json="$2" tmp
+  mkdir -p "$CONFIG_DIR"
+  tmp="$(mktemp "$CONFIG_DIR/.config.XXXXXX")"
+  config_json | jq --arg k "$key" --argjson v "$value_json" '.[$k] = $v' >"$tmp"
+  # Atomic replace so a concurrent reader never sees a truncated file.
+  mv -f "$tmp" "$CONFIG_FILE"
+}
+
+fill_percent() {
+  local value="${ANDROID_MIRROR_FILL_PERCENT:-}"
+  [[ -z "$value" ]] && value="$(config_value screenFillPercent "$DEFAULT_FILL_PERCENT")"
+  printf '%s' "$value"
+}
+
+turn_screen_off() {
+  local value="${ANDROID_MIRROR_TURN_SCREEN_OFF:-}"
+  case "$value" in
+    1 | true) printf 'true'; return ;;
+    0 | false) printf 'false'; return ;;
+  esac
+  config_value turnScreenOff "$DEFAULT_TURN_SCREEN_OFF"
+}
+
+# Runs `adb connect`, bounded to a few seconds — adb has no connect-timeout
+# flag of its own, and a stale/unreachable address otherwise blocks for
+# adb's internal ~2-minute TCP timeout, which would leave a popup click
+# looking hung. adb also exits 0 on failure ("failed to connect to ...:
+# Connection timed out"), so success is judged from the message text, not
+# the exit code.
+adb_connect() {
+  local target="$1" out
+  out="$(timeout 5s adb connect "$target" 2>&1)" || return 1
+  [[ "$out" == connected\ to* || "$out" == already\ connected\ to* ]]
+}
 
 # --- discovery -------------------------------------------------------------
 
@@ -42,6 +105,61 @@ usb_device_connected() {
 discover_mdns() {
   avahi-browse -ptr "$MDNS_SERVICE" 2>/dev/null \
     | awk -F';' '$1 == "=" && $3 == "IPv4" { print $8":"$9; exit }'
+}
+
+# Prints one TSV row per mDNS-advertised device: address<TAB>port<TAB>serial
+# <TAB>host<TAB>model. Unlike discover_mdns this collects *every* IPv4 row.
+#
+# The service instance name (field 4) has the form "adb-<serial>-<suffix>";
+# the model comes from the "name=" TXT record in the trailing fields.
+discover_mdns_all() {
+  avahi-browse -ptr "$MDNS_SERVICE" 2>/dev/null | awk -F';' '
+    $1 == "=" && $3 == "IPv4" {
+      serial = $4
+      sub(/^adb-/, "", serial)
+      sub(/-[^-]*$/, "", serial)
+
+      model = ""
+      if (match($0, /"name=[^"]*"/)) {
+        model = substr($0, RSTART + 6, RLENGTH - 7)
+      }
+
+      print $8 "\t" $9 "\t" serial "\t" $7 "\t" model
+    }
+  '
+}
+
+# Prints one TSV row per adb-attached device: serial<TAB>model.
+adb_devices_all() {
+  adb devices -l 2>/dev/null | awk '
+    NR > 1 && $2 == "device" {
+      model = ""
+      for (i = 3; i <= NF; i++) {
+        if ($i ~ /^model:/) { model = substr($i, 7) }
+      }
+      print $1 "\t" model
+    }
+  '
+}
+
+# Prints the "-s <target>" argument of every running scrcpy, one per line.
+#
+# Deliberately `pgrep -x` plus /proc rather than `pgrep -f`: matching on the
+# full command line also matches this script's own arguments, which produced
+# false positives during earlier testing.
+mirroring_targets() {
+  local pid args
+  while read -r pid; do
+    [[ -r "/proc/$pid/cmdline" ]] || continue
+    mapfile -t args < <(tr '\0' '\n' <"/proc/$pid/cmdline")
+    local i
+    for ((i = 0; i < ${#args[@]} - 1; i++)); do
+      if [[ "${args[i]}" == "-s" ]]; then
+        printf '%s\n' "${args[i + 1]}"
+        break
+      fi
+    done
+  done < <(pgrep -x scrcpy 2>/dev/null || true)
 }
 
 cache_address() {
@@ -71,8 +189,27 @@ bootstrap_from_usb() {
 
 # Finds a device by any means and adb-connects to it. Prints "ip:port" and
 # returns 0 on success; prints nothing and returns 1 if no device was found.
+#
+# With an explicit target ("ip:port" for wireless, or a bare serial for USB),
+# the discovery ladder is skipped entirely — the panel already knows which
+# device the user clicked.
 discover_and_connect() {
+  local requested="${1:-}"
   local addr
+
+  if [[ -n "$requested" ]]; then
+    if [[ "$requested" != *:* ]]; then
+      # A bare serial is a USB device; nothing to adb-connect to.
+      printf '%s' "$requested"
+      return 0
+    fi
+    if adb_connect "$requested"; then
+      cache_address "$requested"
+      printf '%s' "$requested"
+      return 0
+    fi
+    return 1
+  fi
 
   addr="$(wireless_device_connected)"
   if [[ -n "$addr" ]]; then
@@ -97,7 +234,7 @@ discover_and_connect() {
     return 1
   fi
 
-  if adb connect "$addr" >/dev/null 2>&1; then
+  if adb_connect "$addr"; then
     cache_address "$addr"
     printf '%s' "$addr"
     return 0
@@ -112,7 +249,8 @@ discover_and_connect() {
 # monitor's height, so the mirrored window keeps the phone's aspect ratio
 # while filling a sane fraction of the screen.
 compute_max_size() {
-  local fill_percent="${ANDROID_MIRROR_FILL_PERCENT:-92}"
+  local fill_percent
+  fill_percent="$(fill_percent)"
   local mon
   mon="$(hyprctl monitors -j 2>/dev/null | jq -r '[.[] | select(.focused)][0] // .[0] | "\(.height) \(.scale)"' 2>/dev/null || true)"
 
@@ -142,9 +280,111 @@ cmd_status() {
     '{state: $state, address: (if $address == "" then null else $address end)}'
 }
 
+cmd_devices() {
+  local mdns adb mirroring
+  mdns="$(discover_mdns_all || true)"
+  adb="$(adb_devices_all || true)"
+  mirroring="$(mirroring_targets || true)"
+
+  jq -n --arg mdns "$mdns" --arg adb "$adb" --arg mirroring "$mirroring" '
+    def lines: split("\n") | map(select(length > 0));
+
+    ($mirroring | lines) as $mirrors
+    | ($adb | lines | map(split("\t"))) as $adbrows
+    | ($adbrows | map(select(.[0] | contains(":")))) as $adbnet
+    | ($adbrows | map(select(.[0] | contains(":") | not))) as $adbusb
+    | ($adbnet | map(.[0])) as $connectedIds
+    | ($mdns | lines | map(split("\t")) | map({
+        id: (.[0] + ":" + .[1]),
+        name: (if (.[4] // "") == "" then .[3] else .[4] end),
+        host: .[3],
+        address: .[0],
+        port: (.[1] | tonumber),
+        serial: .[2],
+        transport: "wireless"
+      })) as $discovered
+    | ($discovered | map(.id)) as $discoveredIds
+    # adb may hold a connection to an address the phone has stopped
+    # advertising (e.g. mDNS dropped but the socket is still up).
+    | ($adbnet | map(select(.[0] as $id | ($discoveredIds | index($id)) == null)) | map({
+        id: .[0],
+        name: (if (.[1] // "") == "" then .[0] else .[1] end),
+        host: null,
+        address: (.[0] | split(":")[0]),
+        port: (.[0] | split(":")[1] | tonumber),
+        serial: null,
+        transport: "wireless"
+      })) as $unadvertised
+    | ($adbusb | map({
+        id: .[0],
+        name: (if (.[1] // "") == "" then .[0] else .[1] end),
+        host: null,
+        address: null,
+        port: null,
+        serial: .[0],
+        transport: "usb"
+      })) as $usb
+    | {
+        # Bind the device to $d first: inside ($arr | index(...)) the "."
+        # refers to $arr, not to the device being mapped.
+        devices: (($discovered + $unadvertised + $usb) | map(. as $d | $d + {
+          connected: (if $d.transport == "usb" then true
+                      else ($connectedIds | index($d.id)) != null end),
+          mirroring: (($mirrors | index($d.id)) != null)
+        })),
+        usbSerials: ($adbusb | map(.[0]))
+      }
+  '
+}
+
+cmd_config() {
+  local action="${1:-get}"
+  case "$action" in
+    get)
+      if [[ -n "${2:-}" ]]; then
+        case "$2" in
+          screenFillPercent) fill_percent; printf '\n' ;;
+          turnScreenOff) turn_screen_off; printf '\n' ;;
+          *) log "Unknown config key: $2"; return 64 ;;
+        esac
+      else
+        jq -n --argjson fill "$(fill_percent)" --argjson off "$(turn_screen_off)" \
+          '{screenFillPercent: $fill, turnScreenOff: $off}'
+      fi
+      ;;
+    set)
+      local key="${2:-}" value="${3:-}"
+      case "$key" in
+        screenFillPercent)
+          if [[ ! "$value" =~ ^[0-9]+$ ]] || ((value < 40 || value > 100)); then
+            log "screenFillPercent must be an integer between 40 and 100."
+            return 64
+          fi
+          config_write "$key" "$value"
+          ;;
+        turnScreenOff)
+          case "$value" in
+            1 | true) config_write "$key" true ;;
+            0 | false) config_write "$key" false ;;
+            *) log "turnScreenOff must be true or false."; return 64 ;;
+          esac
+          ;;
+        *)
+          log "Unknown config key: $key"
+          return 64
+          ;;
+      esac
+      ;;
+    *)
+      log "usage: android-mirror config get|set"
+      return 64
+      ;;
+  esac
+}
+
 cmd_connect() {
   local addr
-  if ! addr="$(discover_and_connect)"; then
+  if ! addr="$(discover_and_connect "${1:-}")"; then
     log "No Android device found (mDNS, cache, or USB)."
     notify -u normal "Android Mirror" "No device found. Enable Wireless debugging on your phone, or plug in USB."
     return 1
@@ -154,7 +394,7 @@ cmd_connect() {
 
 cmd_launch() {
   local addr
-  if ! addr="$(discover_and_connect)"; then
+  if ! addr="$(discover_and_connect "${1:-}")"; then
     log "No Android device found (mDNS, cache, or USB)."
     notify -u normal "Android Mirror" "No device found. Enable Wireless debugging on your phone, or plug in USB."
     return 1
@@ -164,7 +404,7 @@ cmd_launch() {
   max_size="$(compute_max_size)"
 
   local extra_args=()
-  if [[ "${ANDROID_MIRROR_TURN_SCREEN_OFF:-0}" == "1" ]]; then
+  if [[ "$(turn_screen_off)" == "true" ]]; then
     extra_args+=(--turn-screen-off)
   fi
 
@@ -172,8 +412,10 @@ cmd_launch() {
 }
 
 cmd_disconnect() {
-  local addr
-  addr="$(wireless_device_connected)"
+  local addr="${1:-}"
+  if [[ -z "$addr" ]]; then
+    addr="$(wireless_device_connected)"
+  fi
   [[ -z "$addr" ]] && addr="$(cached_address)"
   if [[ -z "$addr" ]]; then
     log "No wireless address to disconnect."
@@ -188,21 +430,33 @@ main() {
   [[ $# -gt 0 ]] && shift || true
   case "$sub" in
     status) cmd_status "$@" ;;
+    devices) cmd_devices "$@" ;;
+    config) cmd_config "$@" ;;
     connect) cmd_connect "$@" ;;
     launch) cmd_launch "$@" ;;
     disconnect) cmd_disconnect "$@" ;;
     -h | --help)
       cat <<'EOF'
-usage: android-mirror [status|connect|launch|disconnect]
+usage: android-mirror [status|devices|connect|launch|disconnect|config]
 
-  status       Print JSON connection state ({state, address}).
-  connect      Discover and adb-connect only.
-  launch       Discover, connect, and open scrcpy (default).
-  disconnect   adb disconnect from the wireless device.
+  status              Print JSON connection state ({state, address}).
+  devices             Print JSON for every discovered device.
+  connect [target]    Discover and adb-connect only.
+  launch [target]     Discover, connect, and open scrcpy (default).
+  disconnect [target] adb disconnect from the wireless device.
 
-Env overrides:
-  ANDROID_MIRROR_FILL_PERCENT     Window height as % of monitor (default 92)
-  ANDROID_MIRROR_TURN_SCREEN_OFF  1 to turn the phone screen off while mirroring
+  config get [key]          Print preferences as JSON, or one value.
+  config set <key> <value>  Persist a preference.
+
+    screenFillPercent  Window height as % of monitor (40-100, default 92)
+    turnScreenOff      true to turn the phone screen off while mirroring
+
+A [target] is "ip:port" for a wireless device or a bare serial for USB.
+Omit it to run the full discovery ladder.
+
+Env overrides (take precedence over the config file):
+  ANDROID_MIRROR_FILL_PERCENT
+  ANDROID_MIRROR_TURN_SCREEN_OFF
 EOF
       ;;
     *)

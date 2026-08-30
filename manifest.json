@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.rektyrowdyy.android-mirror",
   "name": "Android Mirror",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "RektyRowdyy",
   "license": "MIT",
   "description": "Discover and mirror an Android device wirelessly with scrcpy.",
@@ -14,14 +14,12 @@
   },
   "barWidget": {
     "displayName": "Android Mirror",
-    "description": "Bar icon showing device connection state. Click to mirror over Wi-Fi with scrcpy, right-click to disconnect.",
+    "description": "Bar icon + popup listing discovered devices. Click to open, pick a device to mirror over Wi-Fi with scrcpy.",
     "category": "Network",
     "allowMultiple": false,
     "defaultSection": "right",
     "defaults": {
-      "refreshIntervalSec": 15,
-      "screenFillPercent": 92,
-      "turnScreenOff": false
+      "refreshIntervalSec": 15
     },
     "schema": [
       {
@@ -32,21 +30,6 @@
         "max": 300,
         "step": 5,
         "defaultValue": 15
-      },
-      {
-        "key": "screenFillPercent",
-        "type": "integer",
-        "label": "Window height (% of screen)",
-        "min": 40,
-        "max": 100,
-        "step": 2,
-        "defaultValue": 92
-      },
-      {
-        "key": "turnScreenOff",
-        "type": "boolean",
-        "label": "Turn phone screen off while mirroring",
-        "defaultValue": false
       }
     ]
   }
