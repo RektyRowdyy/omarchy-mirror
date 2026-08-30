@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "id": "io.github.rekty.android-mirror",
+  "id": "io.github.rektyrowdyy.android-mirror",
   "name": "Android Mirror",
   "version": "1.0.0",
-  "author": "rekty",
+  "author": "RektyRowdyy",
   "license": "MIT",
   "description": "Discover and mirror an Android device wirelessly with scrcpy.",
-  "homepage": "https://github.com/rekty/omarchy-android-mirror",
-  "repository": "https://github.com/rekty/omarchy-android-mirror",
+  "homepage": "https://github.com/RektyRowdyy/android-mirror",
+  "repository": "https://github.com/RektyRowdyy/android-mirror",
   "kinds": ["bar-widget"],
   "entryPoints": {
     "barWidget": "BarWidget.qml"

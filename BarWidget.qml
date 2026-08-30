@@ -10,7 +10,7 @@ import "Model.js" as Model
 // the same three actions the CLI and the SUPER+SHIFT+R keybinding use.
 BarWidget {
   id: root
-  moduleName: "io.github.rekty.android-mirror"
+  moduleName: "io.github.rektyrowdyy.android-mirror"
 
   // Resolve the bundled script's absolute path relative to this QML file, so
   // the widget works regardless of where the plugin folder was installed —

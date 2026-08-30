@@ -87,7 +87,7 @@ the bar widget or the keybinding.
 ```bash
 scripts/dev-install.sh   # symlinks (or copies, if validation rejects the
                           # symlink) this repo into ~/.config/omarchy/plugins/
-omarchy-plugin-validate ~/.config/omarchy/plugins/io.github.rekty.android-mirror
+omarchy-plugin-validate ~/.config/omarchy/plugins/io.github.rektyrowdyy.android-mirror
 ```
 
 Edits under a symlinked install hot-reload automatically; a copied install

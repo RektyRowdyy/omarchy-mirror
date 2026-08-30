@@ -10,7 +10,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 PLUGIN_SRC="$(dirname -- "$SCRIPT_DIR")"
-PLUGIN_ID="io.github.rekty.android-mirror"
+PLUGIN_ID="io.github.rektyrowdyy.android-mirror"
 PLUGIN_DEST="$HOME/.config/omarchy/plugins/$PLUGIN_ID"
 
 if [[ -e "$PLUGIN_DEST" || -L "$PLUGIN_DEST" ]]; then
