@@ -1,6 +1,4 @@
 import QtQuick
-import Quickshell
-import Quickshell.Io
 import qs.Commons
 import qs.Ui
 import "Model.js" as Model
@@ -10,6 +8,13 @@ import "Model.js" as Model
 // icon, a hero row, a device list, and an options section. Loaded by
 // BarWidget.qml's Loader, which also injects `bar`, `settings`, and
 // `anchorItem` (see injectPanel() there).
+//
+// All polling, CLI process handling, and mutating actions live in Service.qml
+// (svc below) — this file only holds layout and keyboard-navigation state,
+// matching the Panel+Service split used by plugins/panels/tailscale and
+// plugins/panels/dropbox in the shell itself. `status`, `anyMirroring`, and
+// `refresh()` are re-exposed on root because BarWidget.qml reaches into
+// `panelLoader.item.*` directly (it has no reference to `svc`).
 Panel {
   id: root
   moduleName: "io.github.rektyrowdyy.android-mirror"
@@ -22,9 +27,6 @@ Panel {
   property var hostWidget: null
   readonly property var barIdentity: hostWidget || root
 
-  readonly property string binPath: Qt.resolvedUrl("bin/android-mirror").toString().replace(/^file:\/\//, "")
-  readonly property int refreshIntervalSec: intSetting("refreshIntervalSec", 15, 5, 300)
-
   readonly property color foreground: bar ? bar.foreground : Color.foreground
   readonly property color dim: Qt.darker(foreground, 1.5)
   readonly property color urgent: bar ? bar.urgent : Color.urgent
@@ -33,24 +35,20 @@ Panel {
   // Accent is reserved for "actively mirroring" — matches the mirroring
   // highlight already used per-device in DeviceRow — so a merely
   // connected-but-idle device doesn't look identical to one being mirrored.
+  // The branch structure is shared with BarWidget.qml's identical badge via
+  // Model.statusBadgeColorToken; only the token→color mapping differs here.
   readonly property color heroBadgeColor: {
-    if (anyMirroring) return Color.accent
-    if (status.state === "wireless") return root.foreground
-    if (status.state === "usb") return root.urgent
-    return root.dim
+    switch (Model.statusBadgeColorToken(svc.status.state, svc.anyMirroring)) {
+      case "accent": return Color.accent
+      case "active": return root.foreground
+      case "urgent": return root.urgent
+      default: return root.dim
+    }
   }
 
-  property var status: ({ state: "unknown", address: null })
-  property var devices: []
-  property var usbSerials: []
-  readonly property bool anyConnected: status.state === "wireless" || status.state === "usb"
-  readonly property bool busy: statusProcess.running || devicesProcess.running
-  // turnScreenOff is only read when scrcpy starts (bin/android-mirror
-  // cmd_launch), so flipping it mid-session can't affect an already-open
-  // mirror window — disable the toggle while any device is mirroring rather
-  // than let it look like it did something.
-  readonly property bool anyMirroring: devices.some(function(d) { return d.mirroring })
-  property string lastError: ""
+  readonly property var status: svc.status
+  readonly property bool anyConnected: svc.anyConnected
+  readonly property bool anyMirroring: svc.anyMirroring
 
   // Single reveal switch for the whole panel — every masked value (address,
   // port, serial) shows or hides together, same granularity as the eye
@@ -60,63 +58,32 @@ Panel {
   property int cursorIndex: 0
   property bool cursorActive: false
 
-  function intSetting(name, fallback, min, max) {
-    var n = parseInt(String(setting(name, fallback)), 10)
-    if (!isFinite(n)) n = fallback
-    if (n < min) n = min
-    if (n > max) n = max
-    return n
-  }
-
   function refresh() {
-    if (!statusProcess.running) statusProcess.running = true
-    if (opened && !devicesProcess.running) devicesProcess.running = true
+    svc.refresh()
   }
 
   function openFromHotkey() {
     open()
   }
 
-  onOpenedChanged: if (opened) refresh()
-
-  // --- actions ---------------------------------------------------------
-
-  function runAction(subcommand, target) {
-    if (!root.bar) return
-    var args = target ? (subcommand + " " + Util.shellQuote(target)) : subcommand
-    root.bar.run(Util.shellQuote(root.binPath) + " " + args)
-    root.lastError = ""
-    refreshDelay.restart()
+  // The base Panel's switchPanel (Ui/Panel.qml) passes `root` — the Panel
+  // itself — as the owner to look up in the bar's slot table, but Bar.qml
+  // matches slots against the *BarWidget*. Since this popup is loaded via a
+  // Loader from BarWidget.qml rather than being the bar widget itself, that
+  // lookup always misses and Tab-to-next-panel silently does nothing.
+  // Override with the same barIdentity fix weather/Panel.qml uses.
+  function switchPanel(direction) {
+    if (root.bar && typeof root.bar.switchPanelFrom === "function")
+      return root.bar.switchPanelFrom(root.barIdentity, direction)
+    return false
   }
 
-  function mirror(target) {
-    runAction("launch", target)
-  }
-
-  function disconnectDevice(target) {
-    runAction("disconnect", target)
-  }
-
-  function setConfig(key, value) {
-    if (!root.bar) return
-    // Apply locally first: the CLI round-trip (bar.run's detached shell,
-    // then configRefreshDelay's re-fetch) takes long enough that bound
-    // controls — PanelSlider in particular, which snaps back to `value` the
-    // instant it's released — would visibly revert to the stale value and
-    // then jump forward once the re-fetch lands. Writing configState here
-    // makes that jump synchronous with the click/release instead.
-    root.configState = {
-      screenFillPercent: key === "screenFillPercent" ? value : root.configState.screenFillPercent,
-      turnScreenOff: key === "turnScreenOff" ? value : root.configState.turnScreenOff
-    }
-    root.bar.run(Util.shellQuote(root.binPath) + " config set " + key + " " + Util.shellQuote(String(value)))
-    configRefreshDelay.restart()
-  }
+  onOpenedChanged: if (opened) svc.refresh()
 
   // --- keyboard navigation ----------------------------------------------
 
   function rowCount() {
-    return root.devices.length
+    return svc.devices.length
   }
 
   function moveCursor(dy) {
@@ -129,59 +96,33 @@ Panel {
   function activateCursor() {
     var count = rowCount()
     if (count === 0 || root.cursorIndex >= count) return
-    root.mirror(root.devices[root.cursorIndex].id)
+    svc.mirror(svc.devices[root.cursorIndex].id)
   }
 
-  // --- state polling -----------------------------------------------------
-
-  Timer {
-    interval: root.refreshIntervalSec * 1000
-    running: true
-    repeat: true
-    onTriggered: root.refresh()
-  }
-
-  // Gives a launched/disconnected/config-changed action a moment to land
-  // before the next poll, so the panel doesn't sit stale.
-  Timer {
-    id: refreshDelay
-    interval: 1200
-    onTriggered: root.refresh()
-  }
-
-  Timer {
-    id: configRefreshDelay
-    interval: 300
-    onTriggered: if (!configProcess.running) configProcess.running = true
-  }
-
-  Process {
-    id: statusProcess
-    running: false
-    command: [root.binPath, "status"]
-    stdout: StdioCollector {
-      id: statusStdout
-      waitForEnd: true
-      onStreamFinished: root.status = Model.parseStatus(text)
+  // The device the reveal-detail block describes: the connected one if any,
+  // else the first row. Kept as a function (not a property) since it's only
+  // evaluated while the reveal block is visible.
+  function selectedDeviceForDetail() {
+    for (var i = 0; i < svc.devices.length; i++) {
+      if (svc.devices[i].connected) return svc.devices[i]
     }
-    onExited: function(exitCode) {
-      if (exitCode !== 0) root.status = { state: "offline", address: null }
-    }
+    return svc.devices.length > 0 ? svc.devices[0] : null
   }
 
-  Process {
-    id: devicesProcess
-    running: false
-    command: [root.binPath, "devices"]
-    stdout: StdioCollector {
-      id: devicesStdout
-      waitForEnd: true
-      onStreamFinished: {
-        var parsed = Model.parseDevices(text)
-        root.devices = parsed.devices
-        root.usbSerials = parsed.usbSerials
-        if (root.cursorIndex >= root.devices.length) root.cursorIndex = Math.max(0, root.devices.length - 1)
-      }
+  Service {
+    id: svc
+    bar: root.bar
+    settings: root.settings
+    panelOpen: root.opened
+  }
+
+  // The device list can shrink out from under a selected/hovered cursor
+  // position (a device disconnects, discovery drops one) — keep it in
+  // bounds rather than pointing past the end of the array.
+  Connections {
+    target: svc
+    function onDevicesChanged() {
+      if (root.cursorIndex >= svc.devices.length) root.cursorIndex = Math.max(0, svc.devices.length - 1)
     }
   }
 
@@ -235,7 +176,7 @@ Panel {
               anchors.bottom: heroGlyph.bottom
               anchors.rightMargin: -Style.space(2)
               anchors.bottomMargin: -Style.space(1)
-              text: Model.statusBadgeGlyph(root.status.state, root.anyMirroring)
+              text: Model.statusBadgeGlyph(svc.status.state, svc.anyMirroring)
               color: root.heroBadgeColor
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
@@ -265,9 +206,9 @@ Panel {
             Text {
               width: parent.width
               text: {
-                if (root.status.state === "wireless") return "Connected wirelessly"
-                if (root.status.state === "usb") return "USB only"
-                if (root.status.state === "offline") return "No device connected"
+                if (svc.status.state === "wireless") return "Connected wirelessly"
+                if (svc.status.state === "usb") return "USB only"
+                if (svc.status.state === "offline") return "No device connected"
                 return "Checking…"
               }
               color: root.dim
@@ -293,9 +234,9 @@ Panel {
         }
 
         Text {
-          visible: root.lastError !== ""
+          visible: svc.lastError !== ""
           width: parent.width
-          text: root.lastError
+          text: svc.lastError
           color: root.urgent
           font.family: root.fontFamily
           font.pixelSize: Style.font.bodySmall
@@ -315,10 +256,10 @@ Panel {
         Column {
           width: parent.width
           spacing: Style.space(4)
-          visible: root.devices.length > 0
+          visible: svc.devices.length > 0
 
           Repeater {
-            model: root.devices
+            model: svc.devices
 
             DeviceRow {
               width: column.width
@@ -331,21 +272,21 @@ Panel {
         Column {
           width: parent.width
           spacing: Style.space(8)
-          visible: root.devices.length === 0
+          visible: svc.devices.length === 0
 
           ActionRow {
-            icon: root.busy ? "󰑐" : "󰍉"
-            title: root.busy ? "Searching…" : "No devices found"
+            icon: svc.busy ? "󰑐" : "󰍉"
+            title: svc.busy ? "Searching…" : "No devices found"
             subtitle: "Enable Wireless debugging on your phone, then rescan"
-            onActivated: root.refresh()
+            onActivated: svc.refresh()
           }
 
           ActionRow {
-            visible: root.usbSerials.length > 0
+            visible: svc.usbSerials.length > 0
             icon: "󰕓"
             title: "Bootstrap over USB"
-            subtitle: root.usbSerials.length + " device(s) attached over USB"
-            onActivated: root.mirror(root.usbSerials[0])
+            subtitle: svc.usbSerials.length + " device(s) attached over USB"
+            onActivated: svc.mirror(svc.usbSerials[0])
           }
         }
 
@@ -361,14 +302,18 @@ Panel {
 
         Toggle {
           width: parent.width
-          enabled: !root.anyMirroring
+          // turnScreenOff is only read when scrcpy starts (bin/android-mirror
+          // cmd_launch), so flipping it mid-session can't affect an
+          // already-open mirror window — disable rather than let it look
+          // like it did something.
+          enabled: !svc.anyMirroring
           opacity: enabled ? 1.0 : 0.55
           label: "Turn screen off"
           description: "While mirroring"
-          checked: configState.turnScreenOff
+          checked: svc.configState.turnScreenOff
           foreground: root.foreground
           fontFamily: root.fontFamily
-          onClicked: root.setConfig("turnScreenOff", !configState.turnScreenOff)
+          onClicked: svc.setConfig("turnScreenOff", !svc.configState.turnScreenOff)
         }
 
         Column {
@@ -377,11 +322,11 @@ Panel {
           // Like turnScreenOff, screenFillPercent only feeds compute_max_size
           // at scrcpy launch (bin/android-mirror cmd_launch) — dragging it
           // while a device is already mirroring can't resize that window.
-          enabled: !root.anyMirroring
+          enabled: !svc.anyMirroring
           opacity: enabled ? 1.0 : 0.55
 
           Text {
-            text: "Window height: " + configState.screenFillPercent + "% of screen"
+            text: "Window height: " + svc.configState.screenFillPercent + "% of screen"
             color: root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
@@ -393,8 +338,9 @@ Panel {
             integer: true
             minimum: 40
             maximum: 100
-            value: configState.screenFillPercent
-            onReleased: function(v) { root.setConfig("screenFillPercent", Math.round(v)) }
+            step: 1
+            value: svc.configState.screenFillPercent
+            onReleased: function(v) { svc.setConfig("screenFillPercent", Math.round(v)) }
           }
         }
 
@@ -402,7 +348,7 @@ Panel {
         // next mirror launch, so state it once rather than duplicating it
         // under the toggle and under the slider.
         Text {
-          visible: root.anyMirroring
+          visible: svc.anyMirroring
           width: parent.width
           text: "Disconnect to change options — they apply on the next mirror launch"
           color: root.dim
@@ -412,10 +358,9 @@ Panel {
         }
 
         Column {
-          id: revealDetails
           width: parent.width
           spacing: Style.space(14)
-          visible: root.revealed && root.devices.length > 0
+          visible: root.revealed && svc.devices.length > 0
 
           PanelSeparator { foreground: root.foreground }
 
@@ -443,16 +388,6 @@ Panel {
         }
       }
     }
-  }
-
-  // The device the reveal-detail block describes: the connected one if any,
-  // else the first row. Kept as a function (not a property) since it's only
-  // evaluated while the reveal block is visible.
-  function selectedDeviceForDetail() {
-    for (var i = 0; i < root.devices.length; i++) {
-      if (root.devices[i].connected) return root.devices[i]
-    }
-    return root.devices.length > 0 ? root.devices[0] : null
   }
 
   component InfoRow: Item {
@@ -570,8 +505,10 @@ Panel {
     hasCursor: rowSelected
     current: device.connected
     foreground: root.foreground
-    fill: bar ? Style.hoverFillFor(bar.foreground, Color.accent) : "transparent"
-    currentFill: bar ? Style.selectedFillFor(bar.foreground, Color.accent) : "transparent"
+    // fill/currentFill deliberately not overridden here: CursorSurface's own
+    // defaults already derive from `foreground` (set above), so redeclaring
+    // them added nothing when `bar` is set and made rows unhighlightable
+    // when it's null.
 
     implicitHeight: rowContent.implicitHeight + Style.spacing.rowPaddingX
 
@@ -589,9 +526,9 @@ Panel {
 
       onClicked: function(mouse) {
         if (mouse.button === Qt.RightButton && row.device.connected) {
-          root.disconnectDevice(row.device.id)
+          svc.disconnectDevice(row.device.id)
         } else {
-          root.mirror(row.device.id)
+          svc.mirror(row.device.id)
         }
       }
     }
@@ -660,7 +597,7 @@ Panel {
           tooltipText: "Mirror"
           foreground: root.foreground
           fontFamily: root.fontFamily
-          onClicked: root.mirror(row.device.id)
+          onClicked: svc.mirror(row.device.id)
         }
 
         PanelActionButton {
@@ -670,38 +607,9 @@ Panel {
           foreground: root.foreground
           hoverColor: root.urgent
           fontFamily: root.fontFamily
-          onClicked: root.disconnectDevice(row.device.id)
+          onClicked: svc.disconnectDevice(row.device.id)
         }
       }
     }
   }
-
-  // Mutable — reassigned wholesale each time `config get` returns (see
-  // configProcess below), never patched field-by-field.
-  property var configState: ({ screenFillPercent: 92, turnScreenOff: false })
-
-  Process {
-    id: configProcess
-    running: false
-    command: [root.binPath, "config", "get"]
-    stdout: StdioCollector {
-      id: configStdout
-      waitForEnd: true
-      onStreamFinished: {
-        try {
-          var obj = JSON.parse(text)
-          if (obj && typeof obj === "object") {
-            root.configState = {
-              screenFillPercent: typeof obj.screenFillPercent === "number" ? obj.screenFillPercent : root.configState.screenFillPercent,
-              turnScreenOff: typeof obj.turnScreenOff === "boolean" ? obj.turnScreenOff : root.configState.turnScreenOff
-            }
-          }
-        } catch (e) {
-          // keep the previous configState
-        }
-      }
-    }
-  }
-
-  Component.onCompleted: configProcess.running = true
 }

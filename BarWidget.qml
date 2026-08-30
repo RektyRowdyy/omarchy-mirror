@@ -1,5 +1,4 @@
 import QtQuick
-import Quickshell
 import qs.Commons
 import qs.Ui
 import "Model.js" as Model
@@ -57,11 +56,15 @@ BarWidget {
   // Accent is reserved for "actively mirroring" — matches the mirroring
   // highlight already used per-device in Panel.qml's DeviceRow — so a merely
   // connected-but-idle device doesn't look identical to one being mirrored.
+  // The branch structure is shared with Panel.qml's identical badge via
+  // Model.statusBadgeColorToken; only the token→color mapping differs here.
   readonly property color badgeColor: {
-    if (anyMirroring) return Color.accent
-    if (status.state === "wireless") return activeColor
-    if (status.state === "usb") return urgentColor
-    return dimColor
+    switch (Model.statusBadgeColorToken(status.state, anyMirroring)) {
+      case "accent": return Color.accent
+      case "active": return activeColor
+      case "urgent": return urgentColor
+      default: return dimColor
+    }
   }
 
   // Right click bypasses the popup entirely for a fast, single-click mirror
@@ -72,7 +75,7 @@ BarWidget {
     root.bar.run(Util.shellQuote(binPath) + " launch")
   }
 
-  readonly property string binPath: Qt.resolvedUrl("bin/android-mirror").toString().replace(/^file:\/\//, "")
+  readonly property string binPath: Model.stripFileUrl(Qt.resolvedUrl("bin/android-mirror"))
 
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight

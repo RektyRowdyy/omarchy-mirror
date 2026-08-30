@@ -39,6 +39,31 @@ function statusBadgeGlyph(state, mirroring) {
   }
 }
 
+// Semantic color token for the same badge, driven by the identical
+// state/mirroring inputs as statusBadgeGlyph and kept in lockstep with it so
+// the two can't drift into a glyph/color combination that doesn't make
+// sense. Callers (BarWidget.qml's badgeColor, Panel.qml's heroBadgeColor)
+// map the token to an actual color locally — this file has no Color/Style
+// access, see the header comment.
+function statusBadgeColorToken(state, mirroring) {
+  if (mirroring) return "accent"
+  switch (state) {
+    case "wireless": return "active"
+    case "usb": return "urgent"
+    default: return "dim"
+  }
+}
+
+// Strips a file:// prefix (e.g. from Qt.resolvedUrl(...).toString()) down to
+// a plain filesystem path. BarWidget.qml and Service.qml each resolve
+// bin/android-mirror's absolute path independently — they're both top-level
+// entry points with no common ancestor to hoist a single binPath onto — so
+// this is shared to keep the one genuinely non-trivial bit (the regex) in
+// sync rather than duplicated.
+function stripFileUrl(url) {
+  return String(url).replace(/^file:\/\//, "")
+}
+
 function tooltipFor(status) {
   switch (status.state) {
     case "wireless":
