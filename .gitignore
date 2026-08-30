@@ -1,0 +1,9 @@
+# Editor/OS cruft
+.DS_Store
+*.swp
+*.swo
+*~
+
+# Local state, if the CLI is ever run with $HOME pointed at this checkout
+.config/
+.local/

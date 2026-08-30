@@ -22,7 +22,11 @@ Install on the host:
 omarchy pkg add scrcpy android-tools
 ```
 
-- `avahi-daemon` running (ships enabled on Omarchy).
+- `avahi-daemon` running (ships enabled on Omarchy) — used for wireless
+  device discovery.
+- `jq` and `hyprctl` — both part of a base Omarchy install (`jq` is a direct
+  `omarchy` package dependency; `hyprctl` ships with Hyprland). Nothing extra
+  to install for either.
 - The phone paired once: Settings → Developer options → Wireless debugging →
   **Pair device with pairing code**, then on the host:
   ```bash
@@ -30,6 +34,23 @@ omarchy pkg add scrcpy android-tools
   ```
   This only needs to happen once per phone/network — after that, discovery is
   automatic every time Wireless debugging is on.
+
+## Installation
+
+```bash
+omarchy plugin add https://github.com/RektyRowdyy/android-mirror.git --enable
+```
+
+This clones the plugin, validates it, and enables it in the bar's right
+section. To place it elsewhere, or enable it later:
+
+```bash
+omarchy plugin enable io.github.rektyrowdyy.android-mirror --section <left|center|right>
+```
+
+Then do the "Required local setup" below — the Hyprland window rule
+especially, since without it the mirror window gets tiled and stretched,
+destroying the phone's aspect ratio.
 
 ## Using it
 
@@ -109,13 +130,30 @@ serial for USB) otherwise — the same distinction the popup's rows use.
 ## Development
 
 ```bash
-scripts/dev-install.sh   # symlinks (or copies, if validation rejects the
-                          # symlink) this repo into ~/.config/omarchy/plugins/
+scripts/dev-install.sh   # copies this repo into ~/.config/omarchy/plugins/
+                          # and validates it
 omarchy-plugin-validate ~/.config/omarchy/plugins/io.github.rektyrowdyy.android-mirror
 ```
 
-Edits under a symlinked install hot-reload automatically; a copied install
-needs `scripts/dev-install.sh` re-run after each change.
+It's a copy, not a symlink — `omarchy-plugin-validate`'s symlink check always
+rejects a symlinked plugin root, so `dev-install.sh` doesn't bother trying
+one. Re-run it after each change.
+
+## Removal
+
+```bash
+omarchy plugin remove io.github.rektyrowdyy.android-mirror
+```
+
+This removes the plugin itself, but leaves behind the CLI's own state —
+delete these too for a clean slate:
+
+```bash
+rm -rf ~/.config/android-mirror ~/.local/state/android-mirror
+```
+
+And if you added the Hyprland window rule or keybinding from "Required local
+setup" above, remove those lines from `hyprland.lua`/`bindings.lua` yourself.
 
 ## License
 
