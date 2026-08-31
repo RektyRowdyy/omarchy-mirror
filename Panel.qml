@@ -298,6 +298,7 @@ Panel {
           }
 
           ActionRow {
+            width: parent.width
             icon: "󰑐"
             title: svc.busy ? "Searching…" : "Refresh"
             subtitle: "Scan for nearby devices"
@@ -307,6 +308,7 @@ Panel {
           }
 
           ActionRow {
+            width: parent.width
             visible: svc.usbSerials.length > 0
             icon: "󰕓"
             title: "Bootstrap over USB"
