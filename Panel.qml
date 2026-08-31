@@ -237,6 +237,7 @@ Panel {
           visible: svc.lastError !== ""
           width: parent.width
           text: svc.lastError
+          textFormat: Text.PlainText
           color: root.urgent
           font.family: root.fontFamily
           font.pixelSize: Style.font.bodySmall
@@ -417,6 +418,7 @@ Panel {
       anchors.right: parent.right
       anchors.verticalCenter: parent.verticalCenter
       text: infoRow.value
+      textFormat: Text.PlainText
       color: root.foreground
       font.family: root.fontFamily
       font.pixelSize: Style.font.bodySmall
@@ -564,6 +566,7 @@ Panel {
         Text {
           width: parent.width
           text: row.device.name || row.device.id
+          textFormat: Text.PlainText
           color: root.foreground
           font.family: root.fontFamily
           font.pixelSize: Style.font.body
