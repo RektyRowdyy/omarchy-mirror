@@ -275,14 +275,40 @@ Panel {
           spacing: Style.space(8)
           visible: svc.devices.length === 0
 
+          Column {
+            width: parent.width
+            spacing: Style.space(2)
+
+            Text {
+              width: parent.width
+              text: svc.busy ? "Searching…" : "No devices found"
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              font.bold: true
+            }
+            Text {
+              width: parent.width
+              text: "Enable Wireless debugging on your phone, then scan"
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              wrapMode: Text.WordWrap
+            }
+          }
+
           ActionRow {
-            icon: svc.busy ? "󰑐" : "󰍉"
-            title: svc.busy ? "Searching…" : "No devices found"
-            subtitle: "Enable Wireless debugging on your phone, then rescan"
+            width: parent.width
+            icon: "󰑐"
+            title: svc.busy ? "Searching…" : "Refresh"
+            subtitle: "Scan for nearby devices"
+            enabled: !svc.busy
+            opacity: svc.busy ? 0.55 : 1.0
             onActivated: svc.refresh()
           }
 
           ActionRow {
+            width: parent.width
             visible: svc.usbSerials.length > 0
             icon: "󰕓"
             title: "Bootstrap over USB"

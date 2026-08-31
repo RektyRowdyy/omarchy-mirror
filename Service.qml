@@ -53,6 +53,13 @@ Item {
     if (panelOpen && !devicesProcess.running) devicesProcess.running = true
   }
 
+  // Lightweight poll for just the bar icon's status badge — used by the
+  // periodic Timer below so the (expensive) device discovery scan stays
+  // manual-only rather than re-running on every tick.
+  function refreshStatus() {
+    if (!statusProcess.running) statusProcess.running = true
+  }
+
   // --- actions ---------------------------------------------------------
 
   function runAction(subcommand, target) {
@@ -93,7 +100,7 @@ Item {
     interval: root.refreshIntervalSec * 1000
     running: true
     repeat: true
-    onTriggered: root.refresh()
+    onTriggered: root.refreshStatus()
   }
 
   // Gives a launched/disconnected/config-changed action a moment to land
